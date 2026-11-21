@@ -15,10 +15,9 @@
 #define STATUS_SUCCESS ((NTSTATUS)0x00000000L)
 #define STATUS_INFO_LENGTH_MISMATCH ((NTSTATUS)0xC0000004)
 
-// Will add these into a .config file eventually
 #define model "qwen2.5-coder-1.5b-instruct-generic-gpu:4"               // will need to put your model name
-#define portNum 59325                                                   // port number cmd: (foundry server status)
-#define portchar "59325"
+#define portNum 61322                                                   // port number cmd: (foundry server status)
+#define portchar "61322"
 
 #pragma comment(lib, "Iphlpapi.lib")
 #pragma comment(lib, "User32.lib")
@@ -5273,6 +5272,8 @@ int bgrep(void* hProcess, void* address, int size, unsigned char* bytes, int byt
 
     int is512 = 0;
     int info[4];
+
+    // check cpu capatablility with avx512
     __cpuidex(&info, 7, 0);
     if ((info[1] >> 16) & 1 == 1) {
     is512 = 1;
@@ -6107,6 +6108,37 @@ int CheckForUnlinkedDll() {
     return 0;
 }
 
+// undocumented tick count in TEB. I found this in foundry.exe
+int tickCount(void* hand) {
+
+    unsigned char* teb = (unsigned char*)peb.pebaddr + 0x1000;
+
+    unsigned char buff[128] = {0};
+    int res;
+
+    ReadProcessMemory(hand, (teb + 0x2c8), &buff, sizeof(buff), &res);
+
+    unsigned char tmp[128] = {0};
+    ReadProcessMemory(hand, *(unsigned long long**)buff, &tmp, 128, &res);
+
+    //printf("hours: %.2f\n", *(DWORD*)((unsigned char*)tmp + 0x20) / (1000.0 * 60 * 60));
+    //printf("days: %.2f\n", *(DWORD*)((unsigned char*)tmp + 0x20) / (1000.0 * 60 * 60) / 24);
+
+    unsigned long long t = *(unsigned long long*)((unsigned char*)tmp + 0x20);
+    double procCount = *(unsigned long long*)((unsigned char*)tmp + 0x20) / (1000.0 * 60 * 60) / 24;
+    double actualCount = GetTickCount64() / (1000.0 * 60 * 60) / 24;
+    printf("Process has been running for %.2f hours\n", actualCount - procCount);
+
+    //printf("teb one: %.2f\n", t / (1000.0 * 60 * 60) / 24);
+    //printf("kuser: %.2f\n", GetTickCount64() / (1000.0 * 60 * 60) / 24);
+
+    // for (int i=0; i < res; i++) {
+    //     printf("%02X ", tmp[i]);
+    // }
+
+
+}
+
 int chat() {
 
     WSADATA wsa;
@@ -6197,7 +6229,6 @@ int chat() {
 
     return 0;
 }
-
 
 LARGE_INTEGER fq, co, end;
 LPVOID fiberMain = 0;
@@ -6297,7 +6328,9 @@ BOOL WINAPI debug(LPCVOID param) {
                 return 0;
             }
 
-            printf("\x1b[92m[+]\x1b[0m Thread address/ID: %lu\n", threadId);
+            printf("\x1b[92m[+]\x1b[0m Thread ID: %lu\n", threadId);
+
+            tickCount(hProcess);    
 
             // if -b is found set a breakpoint on that import (breakBuff)
             if (breakpointSet) {
@@ -8063,6 +8096,11 @@ BOOL WINAPI debug(LPCVOID param) {
                                             printf("Thread ID: %lu\n", thread[i].address);
                                             printf("+++++++++++++++++++++++++++++++++++++\n\n");
                                             }
+                                            continue;
+                                        }
+
+                                        else if (strcmp(buff, "!tick") == 0) {
+                                            tickCount(hProcess);
                                             continue;
                                         }
 
