@@ -1960,6 +1960,8 @@ BOOL readRawAddr(HANDLE hProcess, LPVOID base, SIZE_T bytesToRead, int funcNum, 
     }
     }
     
+
+
     // Print 100 raw memory bytes
     printf("\x1b[92m[+]\x1b[0m Chars:\n");
     for (SIZE_T i = 0; i < bytesToRead; i++) {
@@ -1967,7 +1969,8 @@ BOOL readRawAddr(HANDLE hProcess, LPVOID base, SIZE_T bytesToRead, int funcNum, 
         printf("%c ", buff[i]);;
         //if ((i +1) % 12 == 0) printf("\n");
     }
-}
+    }
+    
     printf("\n");
 
     printf("\x1b[92m[+]\x1b[0m Raw: \n");
@@ -4878,12 +4881,19 @@ int debugModRM(unsigned char modRM, int* outType, int* outReg) {
     return 0;
 }
 
+unsigned char* buffer;
+
 int findLea(void* hProcess, unsigned char* address, int size, int loud, unsigned char* findAddress) {
 
     int leaCount = 0;
     int realCount = 0;
-    unsigned char* buffer = malloc(size);
+    int alrset = 0;
+
+    if (!alrset) {
+    alrset = 1;
+    buffer = malloc(size);
     ReadProcessMemory(hProcess, address, buffer, size, 0);
+    }
     
     for (int i=0; i < size; i++) {
 
@@ -4957,7 +4967,7 @@ int findLea(void* hProcess, unsigned char* address, int size, int loud, unsigned
         findLea(hProcess, address, size, 1, 0);
     }
 
-    free(buffer);
+    //free(buffer);
     return 0;
 }
 
