@@ -4402,12 +4402,13 @@ int getDataPointers(void* hProcess, unsigned char* data, int Size) {
     unsigned char* buff = malloc(Size); 
     ReadProcessMemory(hProcess, data, buff, Size, 0);
 
+    int pointcount = 0;
     for (int i=0; i < Size; i+=8) {
         if ((*(void**)((unsigned char*)buff + i)) == 00) continue;
         for (int j=0; j < 10; j++) {
         if ((*(void**)((unsigned char*)buff + i)) <= codeRegions->codeBounds[j].end && (*(void**)((unsigned char*)buff + i)) >= codeRegions->codeBounds[j].start) {
-            point[i].addr = *(void**)((unsigned char*)buff + i);
-            strcpy(point[i].nameOfSection, codeRegions->codeBounds[j].name);
+            point[pointcount].addr = *(void**)((unsigned char*)buff + i);
+            strcpy(point[pointcount++].nameOfSection, codeRegions->codeBounds[j].name);
             break;
         } 
         }
@@ -4870,7 +4871,14 @@ void* getModuleFunctionBoundaries(void* hProcess, int getBound, uint64_t* funAdd
     return baseAddress;
 }
 
-int findLea(void* hProcess, unsigned char* address, int size, int loud) {
+int debugModRM(unsigned char modRM, int* outType, int* outReg) {
+    //printf("MODRM: %02X - %02X - %02X\n", modRM >> 6, (modRM >> 3) & 7, modRM & 7);
+    *outType = modRM >> 6;
+    *outReg = modRM & 7;
+    return 0;
+}
+
+int findLea(void* hProcess, unsigned char* address, int size, int loud, unsigned char* findAddress) {
 
     int leaCount = 0;
     int realCount = 0;
@@ -4878,16 +4886,34 @@ int findLea(void* hProcess, unsigned char* address, int size, int loud) {
     ReadProcessMemory(hProcess, address, buffer, size, 0);
     
     for (int i=0; i < size; i++) {
+
         if (buffer[i] != 0x48 && buffer[i] != 0x49) continue;
         if (buffer[i+1] != 0x8D) continue;
 
-        unsigned int ripRel = (buffer[i+2]) << 0 | (buffer[i+3]) << 8 | (buffer[i+4]) << 16 | (buffer[i+5]) << 24;
+        unsigned int ripRel = (buffer[i+3]) << 0 | (buffer[i+4]) << 8 | (buffer[i+5]) << 16 | (buffer[i+6]) << 24;
         
         unsigned int currentRip = i+7;
 
         uint64_t res = (uint64_t)((unsigned char*)address + currentRip + ripRel);
 
         if (res <= codeRegions->codeBounds[0].end && res >= codeRegions->codeBounds[0].start) {
+
+        // only for findddress
+        if (findAddress != 0) {
+            int type = 0;
+            int reg = 0;
+            debugModRM(buffer[i+2], &type, &reg);
+            if (type != 0 || reg != 5) continue;
+
+            if (aggresive == 1) {
+            printf("%lu base: %p rip+address: %p disp: %p final: %p\n", realCount++, address + i, address + currentRip, ripRel, res);
+            }
+
+            if (res == findAddress) {
+            printf("found a dref at %p: %p\n", address + i, res);
+            }
+            continue;
+        }
 
         unsigned char tmp[50];
         if (!ReadProcessMemory(hProcess, res, &tmp, sizeof(tmp), 0)) {
@@ -4925,10 +4951,10 @@ int findLea(void* hProcess, unsigned char* address, int size, int loud) {
 
     }
 
-    if (loud == 0) {
+    if (loud == 0 && findAddress == 0) {
         printf("Number of lea instructions: %lu\n", realCount);
         getchar();
-        findLea(hProcess, address, size, 1);
+        findLea(hProcess, address, size, 1, 0);
     }
 
     free(buffer);
@@ -6127,7 +6153,7 @@ int tickCount(void* hand) {
     unsigned long long t = *(unsigned long long*)((unsigned char*)tmp + 0x20);
     double procCount = *(unsigned long long*)((unsigned char*)tmp + 0x20) / (1000.0 * 60 * 60) / 24;
     double actualCount = GetTickCount64() / (1000.0 * 60 * 60) / 24;
-    printf("Process has been running for %.2f hours\n", actualCount - procCount);
+    printf("Process has been running for %.2f days\n", actualCount - procCount);
 
     //printf("teb one: %.2f\n", t / (1000.0 * 60 * 60) / 24);
     //printf("kuser: %.2f\n", GetTickCount64() / (1000.0 * 60 * 60) / 24);
@@ -7517,20 +7543,40 @@ BOOL WINAPI debug(LPCVOID param) {
                                             stackWalk(hProcess, stackcon.Rsp);
                                         }
                                         
-                                        else if (mystrcmp(buff, "!pointers") == 0) {
-                                                for (int i=0; i < 10; i++) {
-                                                if (mystrcmp(codeRegions->codeBounds[i].name, ".data") == 0) {
-                                                    int Size = (unsigned char*)codeRegions->codeBounds[i].end - codeRegions->codeBounds[i].start;
-                                                    for (int j=0; j < Size / 8; j++) {
-                                                        if (point[j].addr != 0) {
-                                                            printf("[%lu] 0x%p - Section: %s\n", j, point[j].addr, point[j].nameOfSection);
-                                                            if (mystrcmp(point[j].nameOfSection, ".text") == 0 && aggresive == 1) {
-                                                                readRawAddr(hProcess, point[j].addr, 25, 0, 0);
-                                                            }
-                                                        }
+                                        else if (strncmp(buff, "!pointers", 9) == 0) {
+                                                        
+                                                // cleaned this up
+                                                for (int j=0; ; j++) {
+                                                    if (point[j].addr == 0) break;
+                                                    printf("[%lu] 0x%p - Section: %s\n", j, point[j].addr, point[j].nameOfSection);
+                                                    
+                                                    int size = (unsigned char*)codeRegions->codeBounds[0].end - codeRegions->codeBounds[0].start;
+                                                    findLea(hProcess, codeRegions->codeBounds[0].start, size, 0, point[j].addr);
+                                                    
+                                                    if (mystrcmp(point[j].nameOfSection, ".text") == 0 && aggresive == 1) {
+                                                        readRawAddr(hProcess, point[j].addr, 25, 0, 0);
                                                     }
+                                                            
+                                                    if (mystrcmp(point[j].nameOfSection, ".rdata") == 0) {
+                                                        unsigned char string[1028];
+                                                        ReadProcessMemory(hProcess, point[j].addr, &string, sizeof(string), 0);
+
+                                                        int tmp = atoi(&string);
+
+                                                        if (tmp != 0) {
+                                                            printf("Digit: %lu\n", tmp);
+                                                            break;
+                                                        }
+
+                                                        printf("String: ");
+                                                        for (int k=0; ; k++) {
+                                                            if (*(byte*)(string + k) == 0x00) break;
+                                                            printf("%c", string[k]);
+                                                        }
+                                                        printf("\n");
+                                                    }     
                                                 }
-                                                }
+                                                        
                                         }
                                         
                                         else if (mystrcmp(buff, "!packed") == 0) {
@@ -7611,7 +7657,7 @@ BOOL WINAPI debug(LPCVOID param) {
 
                                         else if (mystrcmp(buff, "!lea") == 0) {
                                             int size = (unsigned char*)codeRegions->codeBounds[0].end - codeRegions->codeBounds[0].start;
-                                            findLea(hProcess, codeRegions->codeBounds[0].start, size, 0);
+                                            findLea(hProcess, codeRegions->codeBounds[0].start, size, 0, 0);
                                         }
 
                                         else if (mystrcmp(buff, "!kdump") == 0) {
@@ -8107,6 +8153,31 @@ BOOL WINAPI debug(LPCVOID param) {
                                         else if (strcmp(buff, "!ask") == 0) {
                                             chat();
                                             continue;
+                                        }
+
+                                        else if (strncmp(buff, "!dref", 5) == 0) {
+
+                                        unsigned char addr[128];  
+                                        int j=0;                                          
+                                        for (j=0; j < 32; j++) {
+                                            if (buff[j+6] == 0x20 || buff[j+6] == 00) {
+                                                break;
+                                            }
+                                            addr[j] = buff[j+6];
+                                            // printf("byte: %c\n", addr[j]);
+                                        }
+
+                                        if (j != 18) {
+                                            printf("Invalid address\n");
+                                            continue;
+                                        }
+                                            
+                                        addr[j] = 00;
+                                        void* targetAddress = (void*)strtoull(addr, NULL, 0);
+
+                                        printf("Searching For data references: %p\n", targetAddress);
+                                        int size = (unsigned char*)codeRegions->codeBounds[0].end - codeRegions->codeBounds[0].start;
+                                        findLea(hProcess, codeRegions->codeBounds[0].start, size, 0, targetAddress);
                                         }
 
                                         else {
