@@ -16,8 +16,8 @@
 #define STATUS_INFO_LENGTH_MISMATCH ((NTSTATUS)0xC0000004)
 
 #define model "qwen2.5-coder-1.5b-instruct-generic-gpu:4"               // will need to put your model name
-#define portNum 61322                                                   // port number cmd: (foundry server status)
-#define portchar "61322"
+#define portNum 57729                                                   // port number cmd: (foundry server status)
+#define portchar "57729"
 
 #pragma comment(lib, "Iphlpapi.lib")
 #pragma comment(lib, "User32.lib")
@@ -769,20 +769,10 @@ int wideToChar(wchar_t* word, char* out, int size) {
 int charToWide(char* string, wchar_t* out) {
 
     int outTracker = 0;
-    for (int i=0; i < mystrlen(string); i++) {
-        out[outTracker] = string[i];
-        outTracker += 2;
+    for (int i=0; i < strlen(string) + 1; i++) {
+        out[i] = string[i];
     }
 
-    out[outTracker-1] = 00;
-    out[outTracker] = 00;
-
-    for (int i=0; i < 20; i++) {
-        printf("%02X ", out[i]);
-    }
-    printf("\n");
-
-    wprintf(L"%ws\n", out);
     return 0;
 }
 
@@ -1960,17 +1950,13 @@ BOOL readRawAddr(HANDLE hProcess, LPVOID base, SIZE_T bytesToRead, int funcNum, 
     }
     }
     
-
-
     // Print 100 raw memory bytes
     printf("\x1b[92m[+]\x1b[0m Chars:\n");
     for (SIZE_T i = 0; i < bytesToRead; i++) {
         if (myisprint(buff[i])) {  // Very useful to print only valid chars
         printf("%c ", buff[i]);;
-        //if ((i +1) % 12 == 0) printf("\n");
     }
     }
-    
     printf("\n");
 
     printf("\x1b[92m[+]\x1b[0m Raw: \n");
@@ -4882,12 +4868,12 @@ int debugModRM(unsigned char modRM, int* outType, int* outReg) {
 }
 
 unsigned char* buffer;
+int alrset = 0;
 
 int findLea(void* hProcess, unsigned char* address, int size, int loud, unsigned char* findAddress) {
 
     int leaCount = 0;
     int realCount = 0;
-    int alrset = 0;
 
     if (!alrset) {
     alrset = 1;
@@ -4898,7 +4884,7 @@ int findLea(void* hProcess, unsigned char* address, int size, int loud, unsigned
     for (int i=0; i < size; i++) {
 
         if (buffer[i] != 0x48 && buffer[i] != 0x49) continue;
-        if (buffer[i+1] != 0x8D) continue;
+        if (buffer[i+1] != 0x8D && buffer[i+1] != 0x8B) continue;
 
         unsigned int ripRel = (buffer[i+3]) << 0 | (buffer[i+4]) << 8 | (buffer[i+5]) << 16 | (buffer[i+6]) << 24;
         
@@ -6175,6 +6161,39 @@ int tickCount(void* hand) {
 
 }
 
+// needs linux server running on wsl
+int emailResults(char* email, char* message, wchar_t type) {
+
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+
+    SOCKADDR_IN dat;
+    dat.sin_family = AF_INET;
+    dat.sin_addr.S_un.S_addr = inet_addr("127.0.0.1");
+    dat.sin_port = htons(8080);
+
+    if (connect(sock, &dat, sizeof(SOCKADDR_IN)) == -1) {
+        printf("Error connecting\n");
+        return 1;
+    }
+
+    unsigned char out[0x4000];
+    out[0] = type & 0xFF;
+    out[1] = type >> 8 & 0xFF;
+    snprintf(out+2, 0x4000, "%s\r\n%s\r\n.\r\nQUIT\r\n", email, message);
+
+    send(sock, out, strlen(out), 0);
+
+    printf("Sent email...!\n");
+
+    closesocket(sock);
+
+    return 0;
+
+}
+
 int chat() {
 
     WSADATA wsa;
@@ -7167,9 +7186,15 @@ BOOL WINAPI debug(LPCVOID param) {
                                                 break;
                                             }
 
-                                            char finalbuff[261];
-                                            snprintf(finalbuff, sizeof(finalbuff), "wsl %s\n", buff);
-                                            system(finalbuff);
+                                            unsigned char wide[256+2+4] = {0};
+                                            charToWide(buff, wide);
+
+                                            int (*launch)() = GetProcAddress(LoadLibraryA("wslapi.dll"), "WslLaunch");
+                                            void* proc;
+                                            launch(L"ubuntu", wide, 0, 0, GetStdHandle(STD_OUTPUT_HANDLE), 0, &proc);
+
+                                            Sleep(500);
+
                                             }
                                             continue;
                                         }
@@ -8162,6 +8187,20 @@ BOOL WINAPI debug(LPCVOID param) {
 
                                         else if (strcmp(buff, "!ask") == 0) {
                                             chat();
+                                            continue;
+                                        }
+
+                                        else if (strncmp(buff, "!email", 6) == 0) {
+                                            
+                                            unsigned char inbuff[0x8000];
+                                            fgets(&inbuff, sizeof(inbuff), stdin);
+
+                                            inbuff[strlen(inbuff) - 1] = 00;
+                                            buff[strlen(buff)] = 00;
+                                            buff[strlen(buff)+1] = 00;
+
+
+                                            emailResults(buff+7, inbuff, 0xF2FF);
                                             continue;
                                         }
 
