@@ -6285,6 +6285,108 @@ int chat() {
     return 0;
 }
 
+RAWINPUTDEVICE Rid = {0};
+
+int isone = 0;
+int pressTime = 0;
+int lastPress = 0;
+
+// reference: https://github.com/kamektx/TouchpadGestures_Advanced/blob/develop/TGA_Win32/HidManager.cpp
+// trackpad gestures
+LRESULT CALLBACK trackPadCallback(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+
+switch (uMsg) {
+
+case WM_INPUT: {
+
+    pressTime++;
+    
+    int size = 0;
+    
+    GetRawInputData((HRAWINPUT)lParam, RID_INPUT, NULL, &size, sizeof(RAWINPUTHEADER));
+
+    RAWINPUT* dat = malloc(size);
+
+    GetRawInputData((HRAWINPUT)lParam, RID_INPUT, dat, &size, sizeof(RAWINPUTHEADER));
+
+    RAWHID* raw =  &dat->data.hid;
+
+    unsigned char* res = raw->bRawData; 
+
+    isone = res[1];
+    if (isone == 1) {
+
+    // for (int p=0; p < raw->dwSizeHid * raw->dwCount; p++) {
+    //     printf("%02X ", res[p]);
+    // }
+
+    // if (res[8] !=0 || res[10] != 0) {
+    //     printf("Two fingers!\n");
+    // }
+
+    //printf("type: %p size: %p\n", dat->header.dwType, dat->header.dwSize);
+    //printf("x: %p\ty: %p\n", res[3], res[5]);
+
+    if (lastPress == res[3] && (res[3] == 1)) {
+        chat();
+        lastPress = 0;
+    }
+
+    lastPress = res[3]; // set last coord
+
+    pressTime = 0;
+
+    }
+
+    free(dat);
+
+    break;
+    
+}
+
+
+}
+
+}
+
+int TrackPadTracker() {
+
+    const wchar_t CLASS_NAME[] = L"BasicWindowClass"; 
+
+    WNDCLASS wc = {0};
+    wc.lpfnWndProc   = trackPadCallback;
+    wc.hInstance     = GetModuleHandle(NULL);
+    wc.lpszClassName = CLASS_NAME;
+    wc.hbrBackground = (HBRUSH)CreateSolidBrush(RGB(0, 0, 0));
+    wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+    wc.hIcon         = LoadIconA(wc.hInstance, 101);
+    wc.style         = CS_HREDRAW | CS_VREDRAW;
+
+    RegisterClass(&wc);
+
+    HWND hwnd = CreateWindowEx(0, CLASS_NAME, L"_Blank:", WS_OVERLAPPEDWINDOW, 0, 0, 800, 500, NULL, NULL, wc.hInstance, NULL);
+
+    Rid.usUsagePage = 0x0D;
+    Rid.usUsage = 0x05;
+    Rid.dwFlags = RIDEV_INPUTSINK;
+    Rid.hwndTarget = hwnd;
+
+    if (RegisterRawInputDevices(&Rid, 1, sizeof(Rid)) == FALSE) {
+        return -1;
+    }
+
+    MSG msg = {0};
+    while (GetMessage(&msg, NULL, 0, 0)) {
+        TranslateMessage(&msg);
+        DispatchMessage(&msg);
+    }
+
+
+    return 0;
+
+
+}
+
 LARGE_INTEGER fq, co, end;
 LPVOID fiberMain = 0;
 BOOL WINAPI debug(LPCVOID param) {
@@ -6422,6 +6524,7 @@ BOOL WINAPI debug(LPCVOID param) {
             
             int currentRun = 0;
             int isChain = 0;
+            void* trackThread = 0;
 
                 while (1) {   
                             
@@ -8227,6 +8330,16 @@ BOOL WINAPI debug(LPCVOID param) {
                                         printf("Searching For data references: %p\n", targetAddress);
                                         int size = (unsigned char*)codeRegions->codeBounds[0].end - codeRegions->codeBounds[0].start;
                                         findLea(hProcess, codeRegions->codeBounds[0].start, size, 0, targetAddress);
+                                        }
+
+                                        else if (strncmp(buff, "/gestures", 9) == 0) {
+                                        
+                                        if (trackThread == 0) {
+                                        trackThread = CreateThread(0, 0, TrackPadTracker, 0, 0, 0);
+                                        } else {
+                                        printf("Already started\n");
+                                        }
+
                                         }
 
                                         else {
