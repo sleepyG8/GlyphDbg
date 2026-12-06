@@ -9,6 +9,9 @@
 #include "intrin.h"
 #include <immintrin.h>
 #include <IPTypes.h>
+#include <d3dkmthk.h>
+#include <setupapi.h>
+
 
 //#include "starmusic.h"
 
@@ -26,6 +29,7 @@
 #pragma comment(lib, "Shell32.lib")
 #pragma comment(lib, "capstone.lib")
 #pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "Gdi32.lib")
 #pragma comment(linker, "/alternatename:patch=patchFallback")
 
 extern void* patch();
@@ -478,9 +482,6 @@ typedef struct _KUSER_SHARED_DATA {
     XSTATE_CONFIGURATION XStateArm64;
     ULONG Reserved10[210];
 } KUSER_SHARED_DATA, *PKUSER_SHARED_DATA;
-
-// KUSER_SHARED_DATA has a fixed address
-#define KUSER_SHARED_DATA_ADDRESS 0x7FFE0000
 
 typedef struct _SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX {
     PVOID Object;
@@ -2185,6 +2186,8 @@ typedef struct {
     uint64_t address;
     uint64_t textStart;
     uint64_t textEnd;
+    uint64_t dataStart;
+    uint64_t dataEnd;
     wchar_t dllName[MAX_PATH];
 } RemoteDLLSectionInfo;
 
@@ -3546,6 +3549,8 @@ BOOL printHelp() {
 
     writeCon("!stubs    - Dump syscall stubs\n");
 
+    writeCon("!slots     - Dump TLS Slots\n");
+
     writeCon("!diffDisk - Diff ntdll in mem with disk\n");
 
     writeCon("\n-- GUI Related Things --\n");
@@ -3587,6 +3592,12 @@ BOOL printHelp() {
     writeCon("!rift      - Diff with previous .slp state file\n");
 
     writeCon("!tcp       - Get active tcp connections\n");
+
+    writeCon("!tick      - Get Process Uptime\n");
+
+    writeCon("!lastsyscall\t- Get last syscall per thread\n");
+
+    writeCon("!print     - Print a memory region + disasm\n");
 
     writeCon("\n-- Kernel Shit (Requires glass.sys) --\n");    
     writeCon("[!] Anything starting with # reads kernel memory\n");
@@ -3642,6 +3653,12 @@ BOOL printHelp() {
     writeCon("??                 - Dump a random function\n");
 
     writeCon("!sonify            - Listen to the code (Ear Warning)\n");
+
+    writeCon("!ask               - Ask a local model\n");
+
+    writeCon("/gestures          - Toggle on gestures\n");
+
+    writeCon("!email             - share a dump (Threat Hunting)\n");
 
     writeCon("==============================\n");
 }
@@ -3779,7 +3796,15 @@ if (!ReadProcessMemory(hProcess, (BYTE*)ntdllBase + sectionOffset + (i * sizeof(
         remoteDLLInfo[currentRemoteDllCount].address = (uint64_t)address;
         remoteDLLInfo[currentRemoteDllCount].textStart = start;
         remoteDLLInfo[currentRemoteDllCount].textEnd = end;
-        return 0; 
+        continue;
+    }
+
+    if (mystrcmp(section.Name, ".data") == 0 && size2read == 0) {
+        uint64_t start = (BYTE*)ntdllBase + section.VirtualAddress;
+        uint64_t end = (BYTE*)ntdllBase + section.VirtualAddress + section.SizeOfRawData;
+        remoteDLLInfo[currentRemoteDllCount].dataStart = start;
+        remoteDLLInfo[currentRemoteDllCount].dataEnd = end;
+        continue;
     }
 
     if (size2read != 0) {   // only do if size is set
@@ -6387,6 +6412,148 @@ int TrackPadTracker() {
 
 }
 
+// Learned this from reversing RadeonSoftware.exe and stumbled on the graphics subsystem
+int getGPUInfo() {
+
+HWND desktop = GetDesktopWindow();
+HDC hdc = GetDC(desktop);
+
+D3DKMT_OPENADAPTERFROMHDC in;
+in.hDc = hdc;
+in.hAdapter = 0;
+
+NTSTATUS stat = D3DKMTOpenAdapterFromHdc(&in);
+if (stat != 0) return 1;
+
+printf("Handle to GPU Adapter:\t %p\n", in.hAdapter);
+// printf("%p\n", in.VidPnSourceId);
+
+unsigned char out[4096] = {0};
+D3DKMT_QUERYADAPTERINFO  info = {
+    .hAdapter = in.hAdapter,
+    .pPrivateDriverData = &out,
+    .PrivateDriverDataSize = 4096,
+    .Type = 0
+};
+
+stat = D3DKMTQueryAdapterInfo(&info);
+if (stat != 0) {
+    printf("nt error %lu\n", stat);
+    return 1;
+}
+
+// for (int p=0; p < sizeof(out); p++) {
+//     printf("%02X ", out[p]);
+// }
+
+D3DKMT_UMDFILENAMEINFO infoOut = {0};
+
+info.hAdapter = in.hAdapter;
+info.pPrivateDriverData = &infoOut;
+info.PrivateDriverDataSize = sizeof(D3DKMT_UMDFILENAMEINFO);
+info.Type = 1;
+
+stat = D3DKMTQueryAdapterInfo(&info);
+if (stat != 0) {
+    printf("nt error %lu\n", stat);
+    return 1;
+}
+
+printf("Registry Location:\t%S\n", out+62);
+printf("Driver Loader:\t\t%S\n", infoOut.UmdFileName);
+
+unsigned char bytes[8192] = {0};
+
+info.hAdapter = in.hAdapter;
+info.pPrivateDriverData = &bytes;
+info.PrivateDriverDataSize = sizeof(bytes);
+info.Type = 65;
+
+stat = D3DKMTQueryAdapterInfo(&info);
+if (stat != 0) {
+    printf("nt error %lu\n", stat);
+    return 1;
+}
+
+printf("GPU Name:\t\t%S\n", bytes);
+
+DWORD version = 0;
+
+info.hAdapter = in.hAdapter;
+info.pPrivateDriverData = &version;
+info.PrivateDriverDataSize = 4;
+info.Type = 13;
+
+stat = D3DKMTQueryAdapterInfo(&info);
+
+printf("Version:\t\t%lu\n", version);
+
+unsigned char openglInfo[528];
+
+info.hAdapter = in.hAdapter;
+info.pPrivateDriverData = &openglInfo;
+info.PrivateDriverDataSize = 528;
+info.Type = 2;
+
+stat = D3DKMTQueryAdapterInfo(&info);
+
+printf("opengl driver:\t\t%S\n", openglInfo);
+
+// for (int y=0; ; y+=8) {
+
+// unsigned char* bytes = malloc(y);
+
+// info.hAdapter = in.hAdapter;
+// info.pPrivateDriverData = &bytes;
+// info.PrivateDriverDataSize = y;
+// info.Type = 2;
+
+// stat = D3DKMTQueryAdapterInfo(&info);
+// if (stat != 0) {
+//     free(bytes);
+//     printf("skipping %lu\n", y);
+//     continue;
+// }
+
+// printf("It worked on %lu\n", y);
+
+// for (int p=0; p < y; p++) {
+//     printf("%02X ", bytes[p]);
+// }
+
+// break;
+
+// }
+
+
+ReleaseDC(desktop, hdc);
+
+
+}
+
+int netData(void* handle) {
+
+    for (int i=0; i < currentRemoteDllCount; i++) {
+        if (wcscmp(remoteDLLInfo[i].dllName, L"C:\\Windows\\System32\\WS2_32.dll") == 0) {
+            void* address = remoteDLLInfo[i].dataStart + 0xDB0;
+
+            printf("Web MetaData (Linked List): 0x%p\n", address);
+
+            unsigned long long mem;
+            ReadProcessMemory(handle, ((unsigned char*)address)+0x0000000000000168, &mem, sizeof(mem), 0);
+            printf("ntdll: 0x%p\n", mem);
+
+            
+
+
+            break;
+        }
+    }
+
+
+
+}
+
 LARGE_INTEGER fq, co, end;
 LPVOID fiberMain = 0;
 BOOL WINAPI debug(LPCVOID param) {
@@ -7343,6 +7510,12 @@ BOOL WINAPI debug(LPCVOID param) {
                                                     int offset = (unsigned char*)address - remoteDLLInfo[i].textStart;
                                                     wprintf(L"\033[31m[+]\033[0m Module: %ws \033[31m[+]\033[0m RVA: 0x%p\n", remoteDLLInfo[i].dllName, offset);
                                                     isInText = 1;
+                                                    break;
+                                                }
+
+                                                if (remoteDLLInfo[i].dataEnd >= address && remoteDLLInfo[i].dataStart <= address) {
+                                                    int offset = (unsigned char*)address - remoteDLLInfo[i].dataStart;
+                                                    wprintf(L"\033[31m[+]\033[0m Module: %ws \033[31m[+]\033[0m RVA: 0x%p\n", remoteDLLInfo[i].dllName, offset);
                                                     break;
                                                 }
 
@@ -8330,6 +8503,16 @@ BOOL WINAPI debug(LPCVOID param) {
                                         printf("Searching For data references: %p\n", targetAddress);
                                         int size = (unsigned char*)codeRegions->codeBounds[0].end - codeRegions->codeBounds[0].start;
                                         findLea(hProcess, codeRegions->codeBounds[0].start, size, 0, targetAddress);
+                                        }
+
+                                        else if (strncmp(buff, "!gpu", 4) == 0) {
+                                            getGPUInfo();
+                                            continue;
+                                        }
+
+                                        else if (strncmp(buff, "!netdata", 8) == 0) {
+                                            netData(hProcess);
+                                            continue;
                                         }
 
                                         else if (strncmp(buff, "/gestures", 9) == 0) {
