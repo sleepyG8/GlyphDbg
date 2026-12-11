@@ -644,7 +644,7 @@ __declspec(align(16))
 __declspec(allocate(".jit")) unsigned char oStrCmp[] = {0x48, 0xC7, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x48, 0x0F, 0xB6, 0x19, 0x48, 0x0F, 0xB6, 0x32, 0x48, 0x39, 0xDE, 0x0F, 0x85, 0x3C, 0x00, 0x00, 0x00, 0x48, 0x81, 0xFE, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x84, 0x27, 0x00, 0x00, 0x00, 0x48, 0x81, 0xFB, 0x00, 0x00, 0x00, 0x00, 0x0F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x48, 0x81, 0xC1, 0x01, 0x00, 0x00, 0x00, 0x48, 0x81, 0xC2, 0x01, 0x00, 0x00, 0x00, 0x48, 0x81, 0xC0, 0x01, 0x00, 0x00, 0x00, 0xE9, 0xBB, 0xFF, 0xFF, 0xFF, 0x48, 0xC7, 0xC0, 0x00, 0x00, 0x00, 0x00, 0xC3, 0x48, 0xC7, 0xC0, 0x01, 0x00, 0x00, 0x00, 0xC3, 0xC3 };
 // SIMD 16 bit cmp
 __declspec(allocate(".jit")) unsigned char strcmp16[] = {0x48, 0xC7, 0xC3, 0x00, 0x00, 0x00, 0x00, 0xF3, 0x0F, 0x6F, 0x01, 0xF3, 0x0F, 0x6F, 0x0A, 0x66, 0x0F, 0xC2, 0xC1, 0x00, 0x66, 0x0F, 0x50, 0xC0, 0x48, 0x81, 0xC1, 0x10, 0x00, 0x00, 0x00, 0x48, 0x81, 0xC2, 0x10, 0x00, 0x00, 0x00, 0x48, 0x81, 0xC3, 0x10, 0x00, 0x00, 0x00, 0x4C, 0x39, 0xC3, 0x0F, 0x85, 0xD1, 0xFF, 0xFF, 0xFF, 0xC3, 0x48, 0x89, 0xC0, 0x00 };
-
+__declspec(allocate(".jit")) unsigned char clr[] = {0x51, 0x48, 0xC7, 0xC7, 0x08, 0x00, 0x00, 0x00, 0x48, 0xC1, 0xE7, 0x1C, 0x48, 0x81, 0xC7, 0x08, 0x00, 0x00, 0x00, 0x48, 0x89, 0xF8, 0x0F, 0xA2, 0x48, 0x89, 0xD8, 0x48, 0x81, 0xE0, 0x01, 0x00, 0x00, 0x00, 0x48, 0x81, 0xF8, 0x01, 0x00, 0x00, 0x00, 0x0F, 0x85, 0x0B, 0x00, 0x00, 0x00, 0x59, 0x48, 0x89, 0xC8, 0x0F, 0x01, 0xFC, 0xC3, 0x48, 0x89, 0xC0, 0x48, 0x89, 0xC0, 0x59, 0x48, 0xC7, 0xC0, 0x01, 0x00, 0x00, 0x00, 0xC3, 0x48, 0x89, 0xC0 };
 // Helpers
 
 int mystrlen(char* buff) {
@@ -686,6 +686,27 @@ int mystrstr(char* buff, char* string, int size) {
         }
     }
     return 0;
+}
+
+// hardware cache clear using clrzero
+int clrCache(unsigned char* address, int size) {
+
+    void* (*clrexec)() = clr;
+
+    for (int p=0; p < size / 64; p++) {
+
+    void* res = clrexec(address+64*p);  // clears 64 bytes using clrzero ins on AMD, fallback if cpuid bit isnt flipped
+    
+    if (res != 1) continue; 
+    
+    for (int i=0; i < size; i++) {
+        address[i] = 00;
+    }
+
+    return 0;
+
+    }
+
 }
 
 int myisAlpha(unsigned char byte) {
@@ -4912,12 +4933,9 @@ int findLea(void* hProcess, unsigned char* address, int size, int loud, unsigned
         if (buffer[i+1] != 0x8D && buffer[i+1] != 0x8B) continue;
 
         unsigned int ripRel = (buffer[i+3]) << 0 | (buffer[i+4]) << 8 | (buffer[i+5]) << 16 | (buffer[i+6]) << 24;
-        
         unsigned int currentRip = i+7;
 
-        uint64_t res = (uint64_t)((unsigned char*)address + currentRip + ripRel);
-
-        if (res <= codeRegions->codeBounds[0].end && res >= codeRegions->codeBounds[0].start) {
+        unsigned long long res = (unsigned long long)((unsigned char*)address + currentRip + ripRel);
 
         // only for findddress
         if (findAddress != 0) {
@@ -4936,6 +4954,8 @@ int findLea(void* hProcess, unsigned char* address, int size, int loud, unsigned
             continue;
         }
 
+        if (res <= codeRegions->codeBounds[0].end && res >= codeRegions->codeBounds[0].start) {
+        
         unsigned char tmp[50];
         if (!ReadProcessMemory(hProcess, res, &tmp, sizeof(tmp), 0)) {
             continue;
@@ -5283,15 +5303,21 @@ int __fastcall riprelcalls(void* hProcess, void* base, int size, int show) {
 //     return 0;
 // }
 
+int doHook = 0;
+unsigned char hookfuncname[128];
 // Experiemental
 int hookApi(void* hProcess, char* name) {
 
     unsigned char jmpStub[12] = { 0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0};
     unsigned char infiniteJump[] = { 0xEB, 0xFE };
 
+    if (hookfuncname[0] != 00) {
+        name = hookfuncname;
+    }
+
     for (int i=0; i < countImport; i++) {
         
-        if (mystrcmp(imports[i].name, name) == 0) {
+        if (strcmp(imports[i].name, name) == 0) {
 
         void* (*virt)() = GetProcAddress(GetModuleHandle("KERNEL32.DLL"), "VirtualAllocEx");
         unsigned char* mem = virt(hProcess, NULL, 2, 0x3000, 0x40);
@@ -5302,6 +5328,8 @@ int hookApi(void* hProcess, char* name) {
 
         if (WriteProcessMemory(hProcess, imports[i].address, &jmpStub, sizeof(jmpStub), 0)) {
             printf("Wrote jmp stub to [%s]\n", imports[i].name);
+            printf("Press Enter...\n");
+            getchar();
         }
 
         return 0;
@@ -6576,7 +6604,7 @@ BOOL WINAPI debug(LPCVOID param) {
 
         } else if (wcscmp(process, L"-id") == 0) {  // Connect
         pi.dwProcessId = wcstol(secondParam, NULL, 10);
-        printf("%lu\n", pi.dwProcessId);
+        //printf("%lu\n", pi.dwProcessId);
         GetProc(NULL, pi.dwProcessId);
         pi.dwThreadId = threadid;
         if (pi.dwProcessId == 0 && pi.dwThreadId == 0) return 0;
@@ -6623,6 +6651,11 @@ BOOL WINAPI debug(LPCVOID param) {
             // Loading the Import struct
             // I needed this to gracefully exit on bad reads
             if (GetPEBFromAnotherProcess(hProcess, pi.dwThreadId, pi.dwProcessId) == 1 && getRemoteImports(hProcess, NULL, 0, 0) != 1) {
+
+            // for hooking
+            if (doHook == 1) {
+                hookApi(hProcess, hookfuncname);
+            }
 
             // Getting function boundaries
             getExceptionDir(hProcess, 0);
@@ -6710,6 +6743,8 @@ BOOL WINAPI debug(LPCVOID param) {
 
                             unsigned char tmp[128];
                             unsigned char* buff = tmp;
+
+                            clrCache(buff, 128);
 
                             // Check if we are in a chain else run normal cmdline loop or script or api
                             if (currentRun == 0) {
@@ -7251,7 +7286,15 @@ BOOL WINAPI debug(LPCVOID param) {
                                         continue;
                                     }
 
-                                    else if (mystrcmp(buff, "!func") == 0) {
+                                    else if (strncmp(buff, "!func", 5) == 0) {
+                                        // test    dil, 1
+                                        if (atoi(buff+6) != 0) {
+                                            unsigned char tmp[4096];
+                                            ReadProcessMemory(hProcess, functions[atoi(buff+6)].begin, &tmp, 4096, 0);
+
+                                            readRawAddr(hProcess, functions[atoi(buff+6)].begin, functions[atoi(buff+6)].size, 0, 0);
+                                            continue;
+                                        }
                                         
                                         // Walking custom filled struct and checking type
                                         for (int i=0; i < funcCount; i++) {
@@ -7519,6 +7562,12 @@ BOOL WINAPI debug(LPCVOID param) {
                                                     break;
                                                 }
 
+                                            }
+
+                                            for (int z=0; z < funcCount; z++) {
+                                                if (address >= functions[z].begin && address <= functions[z].end) {
+                                                    printf("Inside of Function # %lu\n", functions[z].num);
+                                                }
                                             }
 
                                             printf("\033[31m[+]\033[0m DUMP at 0x%p:\n", address);
@@ -8876,6 +8925,14 @@ int wmain(int argc, wchar_t* argv[]) {
 
         return 0;
     }
+
+
+        if (argc > 3) {
+            if (wcscmp(argv[3], L"-h") == 0) {
+            wideToChar(argv[4], hookfuncname, 128);
+            doHook = 1;
+            }
+        }
 
     }
 
