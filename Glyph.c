@@ -593,7 +593,7 @@ typedef struct {
     char name[128];
     FARPROC address;
 } Imports;
-__declspec(dllexport) Imports imports[1000];
+__declspec(dllexport) Imports imports[5000];
 size_t countImport = 0;
 
 // using cpuid to pull CPU vendor name
@@ -1312,7 +1312,7 @@ BYTE* VAFromRVA(DWORD rva, PIMAGE_NT_HEADERS nt, BYTE* base) {
 }
 
 void addImport(char* funcName, FARPROC addr) {
-    if (countImport >= 999) return 1;   // probably never will max out
+    if (countImport >= 4999) return 1;   // probably never will max out
     strncpy(imports[countImport].name, funcName, sizeof(imports[countImport].name) - 1);
     imports[countImport].address = addr;
     countImport++;
@@ -5046,16 +5046,25 @@ __declspec(dllexport) sexportData exportData[1000]; // may need to adjust I want
 
 int cmdCheckForImportString(void* hProcess, char* buff, HASHMAP* map) {
 
-    ENTRY* res = read(map, buff);
-    if (res != 0) {
+    // tmp fix bc hashmap is acting up on new 5000 import cap 
+    ENTRY res = {0};
+
+    for (int i=0; i < countImport; i++) {
+        if (strcmp(imports[i].name, buff) == 0) {
+            strcpy(res.key, imports[i].name);
+            res.address = imports[i].address;
+        }
+    }
+
+    if (res.address != 0) {
     
-    readRawAddr(hProcess, res->address, 999, 0, 0);
+    readRawAddr(hProcess, res.address, 999, 0, 0);
 
     for (int j=0; ; j++) {
         if (remoteDLLInfo[j].address == 0x00) break;
-        if (remoteDLLInfo[j].textStart <= res->address && remoteDLLInfo[j].textEnd >= res->address) {
-            printf("\nIMPORT: %s\t0x%p\n", res->key, res->address);
-            printf("[!] RVA: %p\t", (unsigned long)((unsigned char*)res->address - remoteDLLInfo[j].textStart));
+        if (remoteDLLInfo[j].textStart <= res.address && remoteDLLInfo[j].textEnd >= res.address) {
+            printf("\nIMPORT: %s\t0x%p\n", res.key, res.address);
+            printf("[!] RVA: %p\t", (unsigned long)((unsigned char*)res.address - remoteDLLInfo[j].textStart));
             wprintf(L"[%ws]\n", remoteDLLInfo[j].dllName);
 
             // int isgood = 0;
@@ -5216,7 +5225,7 @@ int findLoadersGuts(void* hProcess, void* ntbase, int size) {
 }
 
 // find and compute rip relative calls
-int __fastcall riprelcalls(void* hProcess, void* base, int size, int show) {
+int __fastcall riprelcalls(void* hProcess, void* base, int size, int show, void* search) {
 
     int q;
     for (q=0; ; q++) {
@@ -5253,6 +5262,15 @@ int __fastcall riprelcalls(void* hProcess, void* base, int size, int show) {
 
         //printf("base: 0x%p\tnext rip: 0x%p\trip: %p\t%02X %02X %02X %02X\n", base, nextRip, i, relBuff[i+2], relBuff[i+3], relBuff[i+4], relBuff[i+5]);
         rel = (relBuff[i+5] << 24) | (relBuff[i+4] << 16) | (relBuff[i+3] << 8) | (relBuff[i+2]);
+
+        if (search != 0) {
+            
+            //printf("%p - %p\n", (unsigned char*)base + rel + i + 6, search);
+            if ((unsigned char*)base + rel + i + 6 == search) {
+            printf("found xref: 0x%p\n", (unsigned char*)base+i);
+            }
+            continue;
+        }
         
         unsigned long long exportAddr = 0;
         if (codeRegions->codeBounds[q].end >= (unsigned char*)base + rel + i + 6 && (unsigned char*)base + rel + i + 6 >= codeRegions->codeBounds[q].start) {
@@ -5293,6 +5311,27 @@ int __fastcall riprelcalls(void* hProcess, void* base, int size, int show) {
 
     free(relBuff);
     return 0;
+}
+
+int normalCalls(void* hProcess, void* base, int size, unsigned char* search) {
+
+    unsigned char* bytes = malloc(size);
+    ReadProcessMemory(hProcess, base, bytes, size, 0);
+
+    for (int i=0; i < size; i++) {
+        if (bytes[i] != 0xE8) continue;
+
+        unsigned long rel = *(unsigned long*)(bytes+i+1);
+
+        //printf("rel found: 0x%p rel: %p\n", (unsigned char*)base+i+rel+5, rel);
+
+        if ((unsigned char*)base+i+rel+5 == search) {
+            printf("xref direct call: 0x%p [0x%p]\n", (unsigned char*)base+i, (unsigned char*)base+i+rel+5);
+        }
+
+    } 
+
+
 }
 
 // int remote() {
@@ -5853,7 +5892,7 @@ int ControlMotherShip(unsigned char* command, unsigned char* engineName, unsigne
 
 int doneScanningForRipRel = 0;
 BOOL WINAPI ripRel(LPCVOID param) {
-riprelcalls(hProcess, codeRegions->codeBounds[0].start, (unsigned char*)codeRegions->codeBounds[0].end - codeRegions->codeBounds[0].start, 0);
+riprelcalls(hProcess, codeRegions->codeBounds[0].start, (unsigned char*)codeRegions->codeBounds[0].end - codeRegions->codeBounds[0].start, 0, 0);
 doneScanningForRipRel = 1;
 return 0;
 }
@@ -6579,6 +6618,120 @@ int netData(void* handle) {
     }
 
 
+
+}
+
+int bruteForceIOCTL(unsigned char* path) {
+
+    HANDLE file = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, FILE_READ_ATTRIBUTES, 0);
+
+    if (file == -1) {
+        printf("Error Obj Handle: %lu\n", GetLastError());
+        return 0;
+    }
+
+    for (int p=0; p < 2000000; p++) {
+    int res = 0;
+    unsigned char out[0x1000] = {0};
+    if (!DeviceIoControl(file, p, 0, 0, out, 0x1000, &res, 0)) {
+        if (GetLastError() != 1) {
+            printf("Possible IOCTL at %p\t res: %lu\n", p, res);
+            continue;
+        }
+    continue;
+    }
+
+    printf("Success on: %p\t res: %lu\n", p, res);
+
+}
+
+}
+
+int getmemregions(unsigned char* address, int size) {
+    MEMORY_BASIC_INFORMATION lpBuffer;
+    VirtualQuery(address, &lpBuffer, size);
+
+    printf("0x%p\tType: %p\n", address, lpBuffer.Protect);
+
+    return 0;
+}
+
+typedef struct {
+    DWORD one;
+    DWORD two;
+    DWORD three;
+} instruct;
+
+int getDiskSizeUndocumented() {
+
+    unsigned char name[256];
+    void* first = FindFirstVolumeA(&name, 256);
+
+    while (first != 1) {
+    first = FindNextVolumeA(first, &name, 256);
+    }
+
+    name[mystrlen(name) - 1] = 00;
+        
+    HANDLE file = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, FILE_READ_ATTRIBUTES, 0);
+
+    if (file == -1) {
+        printf("Error %lu\n", GetLastError());
+        return 0;
+    }
+
+    int res = 0;
+    unsigned char tmp[0x28] = {0};
+    if (!DeviceIoControl(file, 0x700A0, 0, 0, &tmp, 0x28, &res, 0)) {
+        printf("Error %lu\n", GetLastError());
+    }
+
+    // for (int y=0; y < 0x28; y++) {
+    //     printf("%02X ", tmp[y]);
+    // }
+
+    unsigned long long wow = *(unsigned long long**)(tmp+24);
+
+    printf("Disk Size (GB): %lu\n", wow / 1000000000);
+    //printf("idk: %lu\n", *(unsigned long*)tmp);
+
+    unsigned char twotmp[0x58] = {0};
+    if (!DeviceIoControl(file, 0x70020, 0, 0, &twotmp, 0x58, &res, 0)) {
+        printf("Error %lu\n", GetLastError());
+    }
+
+    // for (int y=0; y < 0x58; y++) {
+    //     printf("%02X ", twotmp[y]);
+    // }
+
+    printf("Free Space: %lu\n", *(unsigned long*)(twotmp + 0x10) / 1000000);
+    printf("Space Used (GB): %lu\n", wow / 1000000000 - (*(unsigned long*)(twotmp + 0x10) / 1000000));
+    printf("File Time: %p\n", *(unsigned long long**)(twotmp + 0x38));
+
+    unsigned char tmpnew[0x128] = {0};
+    instruct in = {
+        .one = 0,
+        .two = 0,
+        .three = 0
+    };
+
+    if (!DeviceIoControl(file, 0x2D1400, &in, 0xc, &tmpnew, 0x128, &res, 0)) {
+        printf("Error %lu\n", GetLastError());
+    }
+
+    // for (int y=0; y < 0x128; y++) {
+    //     printf("%02X ", tmpnew[y]);
+    // }
+
+    printf("\n-- Device Info --\n");
+    printf("SSD Name: %s\n", tmpnew+0x39);
+    printf("Firmware Version: %s\n", tmpnew+0x7A);
+    printf("Serial Number: %s\n", tmpnew+0x8B);
+    printf("Bus Type: %p\n", *(unsigned long long**)(tmpnew+0x1C));
+
+    //0x2d1080
+
+    CloseHandle(file);
 
 }
 
@@ -8144,6 +8297,11 @@ BOOL WINAPI debug(LPCVOID param) {
                                             continue;
                                         }
 
+                                        else if (mystrcmp(buff, "!diskSize") == 0) {
+                                            getDiskSizeUndocumented();
+                                            continue;
+                                        }
+
                                         else if (mystrcmp(buff, "!pebscan") == 0) {
                                             int size = (unsigned char*)codeRegions->codeBounds[0].end - codeRegions->codeBounds[0].start;
                                             scanForPebRead(hProcess, codeRegions->codeBounds[0].start, size);
@@ -8169,7 +8327,7 @@ BOOL WINAPI debug(LPCVOID param) {
                                                 printf("Scanner not finished yet\n");
                                                 continue;
                                             }
-                                            riprelcalls(hProcess, codeRegions->codeBounds[0].start, (unsigned char*)codeRegions->codeBounds[0].end - codeRegions->codeBounds[0].start, 1);
+                                            riprelcalls(hProcess, codeRegions->codeBounds[0].start, (unsigned char*)codeRegions->codeBounds[0].end - codeRegions->codeBounds[0].start, 1, 0);
 
                                             // GUI TRACKER                                            
                                             if (isAPI == 1) {
@@ -8572,6 +8730,49 @@ BOOL WINAPI debug(LPCVOID param) {
                                         printf("Already started\n");
                                         }
 
+                                        }
+
+                                        else if (strncmp(buff, "!bioctl", 7) == 0) {
+                                            bruteForceIOCTL(buff+8);
+                                        }
+
+                                        else if (strncmp(buff, "!mem", 4) == 0) {
+                                            getmemregions(codeRegions->codeBounds[0].start, (unsigned char*)codeRegions->codeBounds[0].end - codeRegions->codeBounds[0].start);
+                                        }
+
+                                        else if (strncmp(buff, "!xref", 5) == 0) {
+                                            unsigned long long addr = 0;
+                                            for (int i=0; i < 16; i+=2) {
+
+                                                unsigned int nib = buff[8+i];
+                                                unsigned int nib2  = buff[8+i+1];
+
+                                                if (nib >= '0' && nib <= '9') {
+                                                    nib = nib - '0';
+                                                } else if (nib >= 'A' && nib <= 'F') {
+                                                    nib = nib - 'A' + 10;
+                                                } else {
+                                                    nib = nib - 'a' + 10;
+                                                }
+
+                                                if (nib2 >= '0' && nib2 <= '9') {
+                                                    nib2 = nib2 - '0';
+                                                } else if (nib2 >= 'A' && nib2 <= 'F') {
+                                                    nib2 = nib2 - 'A' + 10;
+                                                } else {
+                                                    nib2 = nib2 - 'a' + 10;
+                                                }
+
+                                                unsigned char byte = (nib << 4 | nib2);
+                                                addr = (addr << 8) | byte;
+                                                
+                                            }
+
+                                            printf("%p\n", addr);
+                                            if (!addr) continue;  
+                                            riprelcalls(hProcess, codeRegions->codeBounds[0].start, (unsigned char*)codeRegions->codeBounds[0].end - codeRegions->codeBounds[0].start, 0, addr);
+                                            normalCalls(hProcess, codeRegions->codeBounds[0].start, (unsigned char*)codeRegions->codeBounds[0].end - codeRegions->codeBounds[0].start, addr);
+                                            continue;
                                         }
 
                                         else {
